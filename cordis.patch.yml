@@ -1,0 +1,4 @@
+- insert:
+    - id: codex-dsh-guide
+      name: '@local/codex-dsh-guide'
+      config: {}
