@@ -15,6 +15,15 @@ worker 是 DSH Web UI 里可见的会话，拥有 DSH 的工具与工作区权�
 - 调用超时：长任务传 `timeout_seconds`（上限 7200）并把 MCP/工具调用自身的超时留足余量。
 - 同一 `cwd` 同时只能有一个写入 worker。冲突时 hub 会拒绝并给出持有者 job id；只读任务才可设 `allow_concurrent_cwd: true`。
 
+## 模型路由与推理等级（先核对，再派发）
+
+- `flash` / `pro` 是**工作负载档位**，不代表一定调用 DeepSeek 本地账号/API。真正的模型由 `~/.config/dsh-adapter/config.json` 的 tier 绑定决定：
+  - `flash_provider` / `flash_model` 对应 `flash`；`pro_provider` / `pro_model` 对应 `pro`。
+  - 要固定走某个 DSH 已配置的 provider/model（例如 WorkBuddy 插件的 `workbuddy` / `deepseek-v4.1-flash`），两档都写全，并把 `flash_auto`、`pro_auto` 设为 `false`，避免被自动探测改回本地 DeepSeek。
+  - `default_effort` 设为期望的默认推理等级；WorkBuddy `deepseek-v4.1-flash` 支持 `low` / `high` / `max`、默认 `high`，adapter 的 `effort` 参数接受 `off` / `high` / `max`。团队协作时成员在同 provider/model 下继承队长的推理等级。
+- 每次派发显式传 `effort: "high"`（或任务明确要求的等级），并核对返回 job 的 `provider`、`model`、`effort`。long-lived MCP 进程只会在启动时读取一次 `default_effort`；改配置文件后新会话/重启 Codex 才会自动采用新默认值，旧会话可显式传 `effort` 立即覆盖。`dsh_worker_config` 可查看会话缓存值、全局值及 `config_drift`。
+- 不要用 Codex 侧的环境变量或改 `lib/server.mjs` 来硬切模型；路由属于 adapter 配置。不要把 WorkBuddy 的密钥写进任务书。
+
 ## 工具速查（名称固定，最大 11 个）
 
 | 工具 | 用途 |
@@ -52,9 +61,9 @@ worker 是 DSH Web UI 里可见的会话，拥有 DSH 的工具与工作区权�
      ```
 4. 派发参数示例：
    ```
-   dsh_run_worker(task, tier: "pro", cwd: "<你的工作目录绝对路径>", timeout_seconds: 1800, allow_concurrent_cwd: false)
+   dsh_run_worker(task, tier: "pro", effort: "high", cwd: "<你的工作目录绝对路径>", timeout_seconds: 1800, allow_concurrent_cwd: false)
    ```
-   - 需要 `effort` 时才传（`off` / `high` / `max`）。
+   - 默认显式传 `effort: "high"`；`off` / `high` / `max` 是 adapter 的合法值。仅当任务明确要求时才换等级。
    - 用 `worker` 参数调用外部 CLI（agy/grok）必须用户明确要求；默认走 DSH tier。
 5. 结果处理：
    - `status` 只能是 `done` / `failed` / `cancelled`；只有 `done` 才把 `result` 当作有效成果。
@@ -81,6 +90,7 @@ worker 是 DSH Web UI 里可见的会话，拥有 DSH 的工具与工作区权�
 | Codex 里看不到 `dsh_*` 工具 | 重启 Codex 客户端；`codex mcp list` 里 dsh-adapter 是否 enabled；配置块是否存在 |
 | 任务一直 running 不推进 | `dsh_worker_status` 看当前工具与最后事件时间；超过 stall 秒数会被判失败；必要时 `dsh_worker_cancel` |
 | 推理强度不支持 | 跑 `npm run caps:sync` 或让 hub 用模型实际支持的 effort（flash 常见 `off/high/max`） |
+| 实际调用了本地 DeepSeek（如 `deepseek-flash` / `deepseek-account*`），或 `effort` 不是期望的 `high` | 核对 `config.json` 的两档 provider/model、`flash_auto=false`、`pro_auto=false`、`default_effort=high`；用 `GET /_dsh/dsh-adapter/providers` 看 `bindings`。旧 MCP 会话可显式传 `effort: "high"`；路由仍为本地 DeepSeek 时重启 Codex/新开会话并复查（旧进程可能缓存了会话配置） |
 | 同一工作区第二个任务被拒 | 看返回的 holder job id；等它结束或只读任务加 `allow_concurrent_cwd` |
 | 任务正常结束但工具没调用 | provider 绑定错误或模型不支持 tool calling；用 `dsh_worker_probe` 对路由做小请求验证 |
 
@@ -92,9 +102,11 @@ worker 是 DSH Web UI 里可见的会话，拥有 DSH 的工具与工作区权�
 - 不要用 `dsh_run_worker` 跑只应在 Codex 侧做的低层操作（例如仅回答“你好”）。
 - 不要在没读结果的情况下宣称“已完成”；以 `result` 字段的文本为准。
 
-## 实测记录（2026-12-17）
+## 实测记录（2026-12-17 初次；2026-12-20 更正路由）
 
 - 适配器版本 0.2.14，宿主为 DSH 桌面端 hub；`hub_url` 以 config.json 为准。
 - hub 认证补丁：`requestRejectionFor` 对 MCP 通道（Node 无浏览器标记）放行 loopback+token；ping 200。
 - 已安装：`~/.codex/agents/ds-flash.toml`、`ds-pro.toml`；`~/.codex/prompts/dsh-*.md`；`[mcp_servers.dsh-adapter]`。
-- 实测派发链路：hub → DSH worker（flash，`deepseek-flash`，preset `standard`）→ `cua_run_code` 写文件成功；`pwsh` 工具执行 `Write-Output "SHELL_PROBE_OK"; $PWD.Path` 返回 `SHELL_PROBE_OK` 与工作目录路径，`status: done`。
+- 2026-12-17 的实测是本地 DeepSeek（`deepseek-account-vision` / `deepseek-flash`）通道，`cua_run_code` 与 `pwsh` 可工作，但**不属于 WorkBuddy**，已弃用为默认。
+- 2026-12-20 起本机两档均 pin 到 `workbuddy/deepseek-v4.1-flash`、`default_effort=high`，保留 `preset=standard` 与完全权限；`ds-flash.toml` / `ds-pro.toml` 的派发指令显式要求 `effort: "high"`，新开或重新加载 Codex 会话/角色后生效（重装适配器可能重写这两个安装文件，以新会话的 `dsh_worker_config` 和实际 job 字段为准）。
+- 2026-12-20 新 MCP 会话实测：`dsh_worker_config` 显示两档绑定 WorkBuddy、默认 high、无 config drift；`dsh_run_worker(tier=flash, effort=high)` 的 job 返回 `provider=workbuddy`、`model=deepseek-v4.1-flash`、`effort=high`、`status=done`。另一次工具调用检查中，worker 通过 `pwsh` 成功在工作区外写入临时验证文件，确认 `danger-full-access` 实际生效。

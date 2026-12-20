@@ -31,6 +31,8 @@
 - **`pro`**：多文件改动、调试、设计判断、需要推理的长链路。
 - **拿不准先用 `flash`**；失败后再显式用 `pro` 重试（开了 `escalate_on_failure` 时 hub 会自动升一档）。
 
+`flash` / `pro` 只是工作负载档位；实际模型由 `~/.config/dsh-adapter/config.json` 的 `flash_provider` / `flash_model` / `pro_provider` / `pro_model` 决定。推荐把两档显式 pin 到同一个 DSH 已配置的模型（例如 WorkBuddy 的 `workbuddy` / `deepseek-v4.1-flash`），设 `flash_auto=false`、`pro_auto=false`、`default_effort="high"`；派发时传 `effort: "high"`，并用返回 job 的 `provider` / `model` / `effort` 核对，避免误用本地 DeepSeek 账号/API。改配置后，长期驻留的 MCP 进程需重启 Codex/新开会话才更新默认值；旧会话显式传 `effort` 可立即覆盖。
+
 ## 3. 写出 worker 能看懂的自包含任务书
 
 worker 看不到你和我之前的对话，所以方法里给了一套**自包含任务书模板**，保证一次说清：
@@ -75,6 +77,7 @@ worker 看不到你和我之前的对话，所以方法里给了一套**自包�
 | Codex 里看不到 `dsh_*` 工具 | 重启 Codex；`codex mcp list` 看适配器是否 enabled；配置块是否存在 |
 | 任务一直 running 不推进 | 看当前工具和最后事件时间；超过 stall 判失败；必要时取消 |
 | 推理强度不支持 | 跑 `npm run caps:sync`，或用模型实际支持的 effort |
+| 误用了本地 DeepSeek 或推理等级不对 | 检查 `config.json` 的 tier 路由是否为期望的 WorkBuddy 绑定、`*_auto` 是否为 `false`、`default_effort` 是否为 `high`；核对 hub `providers.bindings` 与 job 的 `provider/model/effort` |
 | 同一工作区第二个任务被拒 | 看 holder job id；等它结束，或只读任务允许并发 |
 | 任务正常结束但工具没调用 | provider 绑定错或模型不支持 tool calling；用 probe 验证路由 |
 
